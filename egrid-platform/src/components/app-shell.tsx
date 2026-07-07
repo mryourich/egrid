@@ -91,6 +91,7 @@ type SiteProject = {
   client: string;
   due: string;
   id: string;
+  imageUrl?: string;
   location: string;
   manager: string;
   name: string;
@@ -700,13 +701,28 @@ function collectProgressBranchIds(itemId: string, items: ProgressNode[]) {
   return ids;
 }
 
-export function AppShell() {
-  const [page, setPage] = useState<PageKey>("site");
+type AppShellProps = {
+  autoOpenFirstProject?: boolean;
+  initialClientId?: string;
+  initialPage?: PageKey;
+  initialSiteTab?: SiteTab;
+};
+
+export function AppShell({
+  autoOpenFirstProject = false,
+  initialClientId,
+  initialPage = "site",
+  initialSiteTab = "dashboard"
+}: AppShellProps = {}) {
+  const [page, setPage] = useState<PageKey>(initialPage);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [menuMode, setMenuMode] = useState<"platform" | "module">("module");
-  const [siteSidebarMode, setSiteSidebarMode] = useState<"menu" | "progress">("menu");
+  const [siteSidebarMode, setSiteSidebarMode] = useState<"menu" | "progress">(initialSiteTab === "progress" ? "progress" : "menu");
   const [query, setQuery] = useState("");
-  const [activeSubItems, setActiveSubItems] = useState<Record<PageKey, string>>(initialSubItems);
+  const [activeSubItems, setActiveSubItems] = useState<Record<PageKey, string>>({
+    ...initialSubItems,
+    site: initialSiteTab
+  });
   const [projects, setProjects] = useState<SiteProject[]>(initialProjects);
   const [defects, setDefects] = useState<SiteDefect[]>(initialDefects);
   const [tasks, setTasks] = useState<SiteTask[]>(initialTasks);
@@ -723,10 +739,13 @@ export function AppShell() {
   const [selectedProgressSubsectionId, setSelectedProgressSubsectionId] = useState("");
   const [attachmentPreview, setAttachmentPreview] = useState<ProgressAttachment | null>(null);
   const [defectDraft, setDefectDraft] = useState<DefectDraft | null>(null);
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
+    initialPage === "site" && autoOpenFirstProject ? initialProjects[0]?.id ?? null : null
+  );
+  const [projectDeleteCandidateId, setProjectDeleteCandidateId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [modal, setModal] = useState<"project" | "defect" | "task" | "report" | null>(null);
-  const [toast, setToast] = useState("SiteManager bereit.");
+  const [toast, setToast] = useState(initialClientId ? `Client ${initialClientId} geladen.` : "SiteManager bereit.");
   const [siteSettings, setSiteSettings] = useState({
     photoRequired: true,
     autoReports: true,
@@ -739,6 +758,7 @@ export function AppShell() {
   const activeSubKey = activeSubItems[page] ?? activeMenuItems[0]?.key;
   const activeSubItem = activeMenuItems.find((item) => item.key === activeSubKey) ?? activeMenuItems[0];
   const selectedProject = selectedProjectId ? projects.find((project) => project.id === selectedProjectId) ?? projects[0] : projects[0];
+  const projectDeleteCandidate = projectDeleteCandidateId ? projects.find((project) => project.id === projectDeleteCandidateId) : undefined;
   const headerSubItem =
     page === "site" && !selectedProjectId
       ? { key: "project-selection", label: "Projektauswahl", description: "Projektkontext wählen", icon: FolderKanban }
@@ -810,7 +830,7 @@ export function AppShell() {
 
   function addProject() {
     const nextProject: SiteProject = {
-      id: `p${projects.length + 1}`,
+      id: `p-${Date.now()}`,
       name: `Neues Projekt ${projects.length + 1}`,
       client: workspace.name,
       location: "Wels",
@@ -829,6 +849,53 @@ export function AppShell() {
     setMenuMode("module");
     setModal(null);
     setToast("Projekt wurde angelegt.");
+  }
+
+  function deleteSiteProject(projectId: string) {
+    const project = projects.find((item) => item.id === projectId);
+    if (!project) {
+      return;
+    }
+
+    if (projects.length <= 1) {
+      setToast("Mindestens ein Projekt muss bestehen bleiben.");
+      return;
+    }
+
+    setProjectDeleteCandidateId(projectId);
+  }
+
+  function confirmDeleteSiteProject() {
+    if (!projectDeleteCandidateId) {
+      return;
+    }
+
+    const project = projects.find((item) => item.id === projectDeleteCandidateId);
+    if (!project) {
+      setProjectDeleteCandidateId(null);
+      return;
+    }
+
+    const removedProgressIds = new Set(progressItems.filter((item) => item.projectId === projectDeleteCandidateId).map((item) => item.id));
+
+    setProjects((current) => current.filter((item) => item.id !== projectDeleteCandidateId));
+    setDefects((current) => current.filter((item) => item.projectId !== projectDeleteCandidateId));
+    setTasks((current) => current.filter((item) => item.projectId !== projectDeleteCandidateId));
+    setNotes((current) => current.filter((item) => item.projectId !== projectDeleteCandidateId));
+    setDocuments((current) => current.filter((item) => item.projectId !== projectDeleteCandidateId));
+    setProgressItems((current) => current.filter((item) => item.projectId !== projectDeleteCandidateId));
+    setExpandedProgressIds((current) =>
+      Object.fromEntries(Object.entries(current).filter(([itemId]) => !removedProgressIds.has(itemId)))
+    );
+
+    if (selectedProjectId === projectDeleteCandidateId) {
+      setSelectedProjectId(null);
+      setActiveSubItems((current) => ({ ...current, site: "dashboard" }));
+      setSiteSidebarMode("menu");
+    }
+
+    setProjectDeleteCandidateId(null);
+    setToast(`Projekt "${project.name}" wurde gelöscht.`);
   }
 
   function addDefect() {
@@ -1407,6 +1474,7 @@ export function AppShell() {
     addProgressAttachments,
     addProgressItem,
     addTask,
+    deleteSiteProject,
     deleteProgressItem,
     defects,
     documents,
@@ -1483,11 +1551,10 @@ export function AppShell() {
               {isSiteProgressDrilldown ? "SiteManager-Menü" : "Plattform-Menü"}
             </button>
 
-            {isSiteProgressDrilldown ? <ActiveSubItemCard item={activeSubItem} /> : <ActiveModuleCard module={activeModule} />}
+            {page === "site" ? null : <ActiveModuleCard module={activeModule} />}
             {page === "site" ? (
               selectedProjectId ? (
                 <>
-                  <ProjectContextCard project={selectedProject} onChange={showSiteProjectSelection} />
                   {isSiteProgressDrilldown ? (
                     <ProgressStructureMenu
                       activeId={selectedProgressScope?.id}
@@ -1512,9 +1579,7 @@ export function AppShell() {
                     <ModuleSubnav activeKey={activeSubKey} module={activeModule} onChange={selectSubItem} />
                   )}
                 </>
-              ) : (
-                <ProjectSidebarList projects={projects} onCreate={() => setModal("project")} onSelect={openSiteProject} />
-              )
+              ) : null
             ) : (
               <ModuleSubnav activeKey={activeSubKey} module={activeModule} onChange={selectSubItem} />
             )}
@@ -1552,7 +1617,14 @@ export function AppShell() {
         </header>
 
         <section className="page-content">
-          {showGenericPageHeader ? <PageHeader activeSubItem={headerSubItem} module={activeModule} onPrimaryAction={handlePrimaryAction} /> : null}
+          {showGenericPageHeader ? (
+            <PageHeader
+              activeSubItem={headerSubItem}
+              module={activeModule}
+              onPrimaryAction={handlePrimaryAction}
+              showPrimaryAction={page !== "site"}
+            />
+          ) : null}
           {page === "site" ? (
             <SiteManagerPage activeTab={activeSubKey as SiteTab} {...commonProps} />
           ) : (
@@ -1568,6 +1640,20 @@ export function AppShell() {
           onClose={() => setModal(null)}
           onConfirm={modal === "project" ? addProject : modal === "defect" ? addDefect : modal === "task" ? addTask : generateReport}
         />
+      ) : null}
+
+      {projectDeleteCandidate ? (
+        <div className="modal-backdrop" onClick={() => setProjectDeleteCandidateId(null)}>
+          <section className="modal-panel project-delete-modal" role="dialog" aria-modal="true" aria-labelledby="project-delete-title" onClick={(event) => event.stopPropagation()}>
+            <span>Projekt löschen</span>
+            <h2 id="project-delete-title">{projectDeleteCandidate.name} löschen?</h2>
+            <p>Zugehörige Open Points, Mängel, Aufgaben, Notizen und Dokumente werden aus der aktuellen Ansicht entfernt.</p>
+            <div className="modal-actions">
+              <button className="secondary-action" type="button" onClick={() => setProjectDeleteCandidateId(null)}>Abbrechen</button>
+              <button className="danger-action" type="button" onClick={confirmDeleteSiteProject}>Projekt löschen</button>
+            </div>
+          </section>
+        </div>
       ) : null}
 
       {selectedProgressItem ? (
@@ -1772,11 +1858,13 @@ function PlatformMenu({
 function PageHeader({
   activeSubItem,
   module,
-  onPrimaryAction
+  onPrimaryAction,
+  showPrimaryAction = true
 }: {
   activeSubItem: SubNavItem;
   module: ModuleNavItem;
   onPrimaryAction: () => void;
+  showPrimaryAction?: boolean;
 }) {
   return (
     <div className="page-header">
@@ -1791,10 +1879,12 @@ function PageHeader({
           Juli 2026
           <ChevronDown size={15} />
         </button>
-        <button className="primary-action" type="button" onClick={onPrimaryAction}>
-          <Plus size={16} />
-          {module.primaryAction}
-        </button>
+        {showPrimaryAction ? (
+          <button className="primary-action" type="button" onClick={onPrimaryAction}>
+            <Plus size={16} />
+            {module.primaryAction}
+          </button>
+        ) : null}
       </div>
     </div>
   );
@@ -1867,6 +1957,7 @@ type SiteManagerProps = {
   addProgressItem: (parentId: string | null) => void;
   addTask: () => void;
   deleteProgressItem: (itemId: string) => void;
+  deleteSiteProject: (projectId: string) => void;
   defects: SiteDefect[];
   documents: SiteDocument[];
   expandedProgressIds: Record<string, boolean>;
@@ -1924,7 +2015,7 @@ function SiteManagerPage(props: SiteManagerProps) {
   }
 
   const view = {
-    dashboard: <SiteDashboard {...props} />,
+    dashboard: <LegacySiteDashboard {...props} />,
     progress: <SiteProgress {...props} />,
     defects: <SiteDefectsModern {...props} />,
     tasks: <SiteTasks {...props} />,
@@ -1932,11 +2023,11 @@ function SiteManagerPage(props: SiteManagerProps) {
     documentation: <SiteDocumentation {...props} />,
     reports: <SiteReports {...props} />,
     settings: <SiteSettings {...props} />
-  }[props.activeTab] ?? <SiteDashboard {...props} />;
+  }[props.activeTab] ?? <LegacySiteDashboard {...props} />;
 
   return (
     <div className="site-workspace">
-      {props.activeTab === "progress" ? null : <SiteStatusBar {...props} />}
+      {props.activeTab === "progress" || props.activeTab === "dashboard" ? null : <SiteStatusBar {...props} />}
       {view}
     </div>
   );
@@ -1973,31 +2064,80 @@ function SiteStatusBar({ selectedProject, projects, defects, tasks, toast }: Sit
   );
 }
 
-function SiteDashboard(props: SiteManagerProps) {
-  const { addDefect, defects, documents, generateReport, openSiteProject, projects, selectedProject, setModal, showSiteProjectSelection, updateProgress } = props;
-  const projectDefects = defects.filter((defect) => defect.projectId === selectedProject.id && defect.status !== "Erledigt");
-  const projectDocuments = documents.filter((document) => document.projectId === selectedProject.id);
-  const stats: StatItem[] = [
-    { icon: FolderKanban, label: "Projekte", value: String(projects.length), trend: "aktiv", detail: "SiteManager", tone: "blue" },
-    { icon: BarChart3, label: "Open Points", value: `${selectedProject.progress}%`, trend: selectedProject.status, detail: selectedProject.name, tone: "green" },
-    { icon: AlertTriangle, label: "Mängel", value: String(projectDefects.length), trend: "offen", detail: "aktuelles Projekt", tone: "amber" },
-    { icon: FileCheck2, label: "Dokumente", value: String(projectDocuments.length), trend: "aktuell", detail: "Ablage", tone: "blue" }
-  ];
+function LegacySiteDashboard(props: SiteManagerProps) {
+  const { addDefect, defects, generateReport, openSiteProject, progressItems, projects, selectedProject, showSiteProjectSelection, tasks, updateProgress } = props;
+  const projectDefects = defects.filter((defect) => defect.projectId === selectedProject.id);
+  const openProjectDefects = projectDefects.filter((defect) => defect.status !== "Erledigt");
+  const completedProjectDefects = projectDefects.filter((defect) => defect.status === "Erledigt");
+  const projectTasks = tasks.filter((task) => task.projectId === selectedProject.id);
+  const projectProgressItems = progressItems.filter((item) => item.projectId === selectedProject.id);
+  const progressTasks = projectProgressItems.filter((item) => item.type === "task");
+  const openPoints = progressTasks.filter((item) => !item.done);
+  const completedPoints = progressTasks.filter((item) => item.done);
+  const inWorkPoints = progressTasks.filter((item) => item.status === "In Arbeit" && !item.done);
+  const completedTasks = projectTasks.filter((task) => task.done);
+  const deadlineDays = getDaysUntilDeadline(selectedProject.due);
+  const completedPointsLastWeek = Math.max(0, completedPoints.length - Math.max(1, Math.round(progressTasks.length * 0.12)));
+  const completedDefectsLastWeek = Math.max(0, completedProjectDefects.length - 1);
+  const openPointRate = progressTasks.length ? Math.round((openPoints.length / progressTasks.length) * 100) : 0;
+  const defectRate = progressTasks.length ? Math.round((openProjectDefects.length / progressTasks.length) * 100) : 0;
+  const taskRate = projectTasks.length ? Math.round((completedTasks.length / projectTasks.length) * 100) : 0;
 
   return (
-    <>
-      <StatGrid stats={stats} />
+    <div className="site-dashboard">
+      <section className="site-dashboard-hero">
+        <div>
+          <span>Projekt Dashboard</span>
+          <h2>{selectedProject.name}</h2>
+          <p>{selectedProject.client} · {selectedProject.location} · Projektleitung {selectedProject.manager}</p>
+        </div>
+        <div className="site-dashboard-actions">
+          <button type="button" onClick={showSiteProjectSelection}><FolderKanban size={15} /> Projekt wechseln</button>
+          <button type="button" onClick={generateReport}><FileText size={15} /> Bericht erstellen</button>
+        </div>
+      </section>
+
+      <div className="site-analytics-grid">
+        <SiteAnalyticsCard detail={`${completedPoints.length} von ${progressTasks.length} erledigt`} icon={BarChart3} label="Open Points" progress={openPointRate} tone="blue" value={String(openPoints.length)} />
+        <SiteAnalyticsCard detail={`${completedProjectDefects.length} abgeschlossen`} icon={AlertTriangle} label="Offene Mängel" progress={defectRate} tone="red" value={String(openProjectDefects.length)} />
+        <SiteAnalyticsCard detail={deadlineDays >= 0 ? `fällig am ${selectedProject.due}` : `seit ${Math.abs(deadlineDays)} Tagen überfällig`} icon={CalendarDays} label="Deadline" progress={Math.max(0, Math.min(100, 100 - Math.max(0, deadlineDays)))} tone={deadlineDays < 14 ? "amber" : "green"} value={deadlineDays >= 0 ? String(deadlineDays) : "0"} valueSuffix=" Tage" />
+        <SiteAnalyticsCard detail={`${completedTasks.length} von ${projectTasks.length} erledigt`} icon={ClipboardList} label="Aufgaben" progress={taskRate} tone="green" value={String(projectTasks.length - completedTasks.length)} />
+      </div>
+
       <div className="site-grid">
+        <section className="dashboard-card site-feature wide site-analytics-panel">
+          <WidgetHeader title="Wochenvergleich" />
+          <div className="analytics-bars">
+            <AnalyticsComparisonBar current={completedPoints.length} label="Open Points erledigt" previous={completedPointsLastWeek} tone="blue" />
+            <AnalyticsComparisonBar current={completedProjectDefects.length} label="Mängel erledigt" previous={completedDefectsLastWeek} tone="red" />
+          </div>
+        </section>
+
+        <section className="dashboard-card site-feature site-dashboard-status">
+          <WidgetHeader title="Status" />
+          <div className="status-stack">
+            <div><span>Offen</span><strong>{openPoints.length}</strong></div>
+            <div><span>In Arbeit</span><strong>{inWorkPoints.length}</strong></div>
+            <div><span>Mit Mangel</span><strong>{openProjectDefects.length}</strong></div>
+            <div><span>Erledigt</span><strong>{completedPoints.length}</strong></div>
+          </div>
+        </section>
+
         <section className="dashboard-card site-feature">
-          <WidgetHeader title="Schnellaktionen" />
+          <WidgetHeader title="Aktionen" />
           <div className="quick-actions">
-            <button type="button" onClick={() => setModal("project")}><Plus size={16} /> Projekt anlegen</button>
-            <button type="button" onClick={showSiteProjectSelection}><FolderKanban size={16} /> Projekt wechseln</button>
             <button type="button" onClick={addDefect}><AlertTriangle size={16} /> Mangel aufnehmen</button>
             <button type="button" onClick={() => updateProgress(selectedProject.id, 5)}><BarChart3 size={16} /> Open Points +5%</button>
             <button type="button" onClick={generateReport}><FileText size={16} /> Bericht erstellen</button>
+            <button type="button" onClick={showSiteProjectSelection}><FolderKanban size={16} /> Projekt wechseln</button>
           </div>
         </section>
+
+        <section className="dashboard-card site-feature wide">
+          <WidgetHeader title="Aktueller Baufortschritt" />
+          <ProgressBoard projects={[selectedProject]} onUpdate={updateProgress} />
+        </section>
+
         <section className="dashboard-card site-feature">
           <WidgetHeader title="Projektportfolio" />
           <div className="site-list">
@@ -2006,19 +2146,140 @@ function SiteDashboard(props: SiteManagerProps) {
             ))}
           </div>
         </section>
-        <section className="dashboard-card site-feature wide">
-          <WidgetHeader title="Aktueller Baufortschritt" />
-          <ProgressBoard projects={[selectedProject]} onUpdate={updateProgress} />
-        </section>
       </div>
-    </>
+    </div>
   );
 }
 
-function SiteProjectSelection({ openSiteProject, projects, selectedProjectId, setProjects, setToast }: SiteManagerProps) {
-  function setStatus(projectId: string, status: SiteProject["status"]) {
-    setProjects((current) => current.map((project) => (project.id === projectId ? { ...project, status } : project)));
-    setToast("Projektstatus aktualisiert.");
+function SiteAnalyticsCard({
+  detail,
+  icon: Icon,
+  label,
+  progress,
+  tone,
+  value,
+  valueSuffix = ""
+}: {
+  detail: string;
+  icon: NavIcon;
+  label: string;
+  progress: number;
+  tone: Tone;
+  value: string;
+  valueSuffix?: string;
+}) {
+  return (
+    <article className={`site-analytics-card ${tone}`}>
+      <div className="site-analytics-icon">
+        <Icon size={19} />
+      </div>
+      <div>
+        <span>{label}</span>
+        <strong>{value}<small>{valueSuffix}</small></strong>
+        <p>{detail}</p>
+      </div>
+      <ProgressBar tone={tone} value={progress} />
+    </article>
+  );
+}
+
+function AnalyticsComparisonBar({ current, label, previous, tone }: { current: number; label: string; previous: number; tone: Tone }) {
+  const maxValue = Math.max(current, previous, 1);
+  const diff = current - previous;
+
+  return (
+    <div className="analytics-bar-row">
+      <div className="analytics-bar-head">
+        <span>{label}</span>
+        <strong>{current}</strong>
+      </div>
+      <div className="analytics-bar-track">
+        <span className={`current ${tone}`} style={{ width: `${Math.max(8, (current / maxValue) * 100)}%` }} />
+      </div>
+      <div className="analytics-bar-track muted">
+        <span style={{ width: `${Math.max(8, (previous / maxValue) * 100)}%` }} />
+      </div>
+      <p>
+        <span>Diese Woche</span>
+        <span>Vorwoche {previous}</span>
+        <em className={diff >= 0 ? "positive" : "negative"}>{diff >= 0 ? "+" : ""}{diff}</em>
+      </p>
+    </div>
+  );
+}
+
+function getDaysUntilDeadline(due: string) {
+  const monthMap: Record<string, number> = {
+    Jan: 0,
+    Feb: 1,
+    Mar: 2,
+    Apr: 3,
+    Mai: 4,
+    Jun: 5,
+    Jul: 6,
+    Aug: 7,
+    Sep: 8,
+    Okt: 9,
+    Nov: 10,
+    Dez: 11
+  };
+  const match = due.match(/(\d{1,2})\.\s*([A-Za-zÄÖÜäöü]{3})\s*(\d{4})/);
+
+  if (!match) {
+    return 0;
+  }
+
+  const day = Number(match[1]);
+  const month = monthMap[match[2]];
+  const year = Number(match[3]);
+
+  if (Number.isNaN(day) || month === undefined || Number.isNaN(year)) {
+    return 0;
+  }
+
+  const today = new Date();
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const deadline = new Date(year, month, day).getTime();
+
+  return Math.ceil((deadline - startOfToday) / 86_400_000);
+}
+
+function SiteProjectSelection({ deleteSiteProject, openSiteProject, projects, selectedProjectId, setModal, setProjects, setToast }: SiteManagerProps) {
+  const [contextMenu, setContextMenu] = useState<{ project: SiteProject; x: number; y: number } | null>(null);
+  const [editDraft, setEditDraft] = useState<SiteProject | null>(null);
+
+  function openProjectEditor(project: SiteProject) {
+    setContextMenu(null);
+    setEditDraft({ ...project });
+  }
+
+  function saveProjectEdit() {
+    if (!editDraft) {
+      return;
+    }
+
+    setProjects((current) => current.map((project) => (project.id === editDraft.id ? editDraft : project)));
+    setEditDraft(null);
+    setToast("Projekt wurde aktualisiert.");
+  }
+
+  function openProjectContextMenu(project: SiteProject, event: ReactMouseEvent<HTMLElement>) {
+    event.preventDefault();
+    setContextMenu({
+      project,
+      x: Math.max(8, Math.min(event.clientX, window.innerWidth - 242)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 214))
+    });
+  }
+
+  function runProjectContextAction(action: (projectId: string) => void) {
+    if (!contextMenu) {
+      return;
+    }
+
+    const projectId = contextMenu.project.id;
+    setContextMenu(null);
+    action(projectId);
   }
 
   return (
@@ -2036,7 +2297,29 @@ function SiteProjectSelection({ openSiteProject, projects, selectedProjectId, se
         </div>
         <div className="project-board project-selection-board">
           {projects.map((project) => (
-            <article className={`site-project-card ${selectedProjectId === project.id ? "active" : ""}`} key={project.id}>
+            <article
+              className={`site-project-card ${selectedProjectId === project.id ? "active" : ""}`}
+              key={project.id}
+              role="button"
+              tabIndex={0}
+              onClick={() => openSiteProject(project.id)}
+              onContextMenu={(event) => openProjectContextMenu(project, event)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  openSiteProject(project.id);
+                }
+              }}
+            >
+              <div className="project-card-cover">
+                {project.imageUrl ? (
+                  <img src={project.imageUrl} alt={project.name} />
+                ) : (
+                  <span>
+                    <HardHat size={22} />
+                  </span>
+                )}
+              </div>
               <div>
                 <strong>{project.name}</strong>
                 <small>{project.client} · {project.location}</small>
@@ -2047,15 +2330,147 @@ function SiteProjectSelection({ openSiteProject, projects, selectedProjectId, se
                 <span>{project.team} Personen</span>
                 <span>{project.due}</span>
               </div>
-              <div className="project-card-actions">
-                <button type="button" onClick={() => openSiteProject(project.id)}>Öffnen</button>
-                <button type="button" onClick={() => setStatus(project.id, project.status === "Pausiert" ? "Aktiv" : "Pausiert")}>
-                  {project.status === "Pausiert" ? "Aktivieren" : "Pausieren"}
-                </button>
-              </div>
             </article>
           ))}
-      </div>
+          <button className="site-project-card project-create-card" type="button" onClick={() => setModal("project")}>
+            <span className="project-create-icon">
+              <Plus size={22} />
+            </span>
+            <strong>Projekt anlegen</strong>
+            <small>Neues SiteManager-Projekt erstellen</small>
+          </button>
+        </div>
+        {contextMenu ? (
+          <>
+            <div
+              className="progress-context-backdrop"
+              onClick={() => setContextMenu(null)}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setContextMenu(null);
+              }}
+            />
+            <div className="progress-context-menu project-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }}>
+              <button type="button" onClick={() => runProjectContextAction(openSiteProject)}>
+                <FolderKanban size={14} />
+                Öffnen
+              </button>
+              <button type="button" onClick={() => openProjectEditor(contextMenu.project)}>
+                <Pencil size={14} />
+                Bearbeiten
+              </button>
+              <button className="danger" type="button" onClick={() => runProjectContextAction(deleteSiteProject)}>
+                <Trash2 size={14} />
+                Löschen
+              </button>
+            </div>
+          </>
+        ) : null}
+        {editDraft ? (
+          <ProjectEditorModal
+            draft={editDraft}
+            onClose={() => setEditDraft(null)}
+            onSave={saveProjectEdit}
+            onUpdate={(updates) => setEditDraft((current) => (current ? { ...current, ...updates } : current))}
+          />
+        ) : null}
+      </section>
+    </div>
+  );
+}
+
+function ProjectEditorModal({
+  draft,
+  onClose,
+  onSave,
+  onUpdate
+}: {
+  draft: SiteProject;
+  onClose: () => void;
+  onSave: () => void;
+  onUpdate: (updates: Partial<SiteProject>) => void;
+}) {
+  function updateImage(files: FileList | null) {
+    const file = files?.[0];
+    if (!file) {
+      return;
+    }
+
+    onUpdate({ imageUrl: URL.createObjectURL(file) });
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <section className="modal-panel project-editor-modal" role="dialog" aria-modal="true" aria-labelledby="project-editor-title" onClick={(event) => event.stopPropagation()}>
+        <button className="modal-close" type="button" onClick={onClose}><X size={16} /></button>
+        <span>Projekt bearbeiten</span>
+        <h2 id="project-editor-title">{draft.name}</h2>
+        <div className="project-editor-layout">
+          <div className="project-editor-image">
+            {draft.imageUrl ? (
+              <img src={draft.imageUrl} alt={draft.name} />
+            ) : (
+              <span>
+                <HardHat size={28} />
+              </span>
+            )}
+            <label className="upload-action">
+              <ImageIcon size={14} />
+              Bild auswählen
+              <input
+                accept="image/*"
+                type="file"
+                onChange={(event) => {
+                  updateImage(event.currentTarget.files);
+                  event.currentTarget.value = "";
+                }}
+              />
+            </label>
+          </div>
+          <div className="editor-grid">
+            <label className="editor-field">
+              <span>Projektname</span>
+              <input value={draft.name} onChange={(event) => onUpdate({ name: event.target.value })} />
+            </label>
+            <label className="editor-field">
+              <span>Kunde</span>
+              <input value={draft.client} onChange={(event) => onUpdate({ client: event.target.value })} />
+            </label>
+            <label className="editor-field">
+              <span>Ort</span>
+              <input value={draft.location} onChange={(event) => onUpdate({ location: event.target.value })} />
+            </label>
+            <label className="editor-field">
+              <span>Status</span>
+              <select value={draft.status} onChange={(event) => onUpdate({ status: event.target.value as SiteProject["status"] })}>
+                <option>Aktiv</option>
+                <option>Planung</option>
+                <option>Abnahme</option>
+                <option>Pausiert</option>
+              </select>
+            </label>
+            <label className="editor-field">
+              <span>Fällig am</span>
+              <input value={draft.due} onChange={(event) => onUpdate({ due: event.target.value })} />
+            </label>
+            <label className="editor-field">
+              <span>Projektleiter</span>
+              <input value={draft.manager} onChange={(event) => onUpdate({ manager: event.target.value })} />
+            </label>
+            <label className="editor-field">
+              <span>Team</span>
+              <input min={1} type="number" value={draft.team} onChange={(event) => onUpdate({ team: Number(event.target.value) || 1 })} />
+            </label>
+            <label className="editor-field">
+              <span>Budget</span>
+              <input value={draft.budget} onChange={(event) => onUpdate({ budget: event.target.value })} />
+            </label>
+          </div>
+        </div>
+        <div className="modal-actions">
+          <button className="secondary-action" type="button" onClick={onClose}>Abbrechen</button>
+          <button className="primary-action" type="button" onClick={onSave}>Speichern</button>
+        </div>
       </section>
     </div>
   );
